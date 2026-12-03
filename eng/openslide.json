@@ -1,30 +1,30 @@
 {
   "channel": "nightly",
-  "binVersion": "4.0.1.2+20261102.nightly",
+  "binVersion": "4.0.1.2+20261202.nightly",
   "openslideVersion": "v4.0.1-49-g174630bf",
   "openslideCommit": "174630bf",
-  "date": "2026-11-02",
-  "releaseUrl": "https://github.com/openslide/builds/releases/tag/v4.0.1.2%2B20261102.nightly",
+  "date": "2026-12-02",
+  "releaseUrl": "https://github.com/openslide/builds/releases/tag/v4.0.1.2%2B20261202.nightly",
   "source": {
-    "url": "https://github.com/openslide/builds/releases/download/v4.0.1.2%2B20261102.nightly/openslide-bin-4.0.1.2%2B20261102.nightly.tar.gz",
-    "sha256": "6d3e485ae85566edaad8b69c0dd606bccd7b7b16aa6354c1258e66f4337708c1"
+    "url": "https://github.com/openslide/builds/releases/download/v4.0.1.2%2B20261202.nightly/openslide-bin-4.0.1.2%2B20261202.nightly.tar.gz",
+    "sha256": "69aa29953c398344d2d0cc095f8d155fab250356d269af30e31ae98821e48de5"
   },
   "assets": {
     "windows-x64": {
-      "url": "https://github.com/openslide/builds/releases/download/v4.0.1.2%2B20261102.nightly/openslide-bin-4.0.1.2%2B20261102.nightly-windows-x64.zip",
-      "sha256": "a90bc159dcb1a01cb9f11f502cd06aa9bf6561a157ea9f75d6b162423e6bf516"
+      "url": "https://github.com/openslide/builds/releases/download/v4.0.1.2%2B20261202.nightly/openslide-bin-4.0.1.2%2B20261202.nightly-windows-x64.zip",
+      "sha256": "374753c9afa24c3dbc98cbb4c35647fa59e8c01915183f9dbbc6f20b6c9575e3"
     },
     "linux-x86_64": {
-      "url": "https://github.com/openslide/builds/releases/download/v4.0.1.2%2B20261102.nightly/openslide-bin-4.0.1.2%2B20261102.nightly-linux-x86_64.tar.xz",
-      "sha256": "f4511538be899ea813ee2fc7bb47660765153832890355ac7351451519a2d70e"
+      "url": "https://github.com/openslide/builds/releases/download/v4.0.1.2%2B20261202.nightly/openslide-bin-4.0.1.2%2B20261202.nightly-linux-x86_64.tar.xz",
+      "sha256": "1aa66b5c3b51102784caf197ef4683705d07efb375a87522c605d765b1655a0d"
     },
     "linux-aarch64": {
-      "url": "https://github.com/openslide/builds/releases/download/v4.0.1.2%2B20261102.nightly/openslide-bin-4.0.1.2%2B20261102.nightly-linux-aarch64.tar.xz",
-      "sha256": "3c857f2e440a201e2a7c90be2e9f836db741c045350587936d8a24868bb4c011"
+      "url": "https://github.com/openslide/builds/releases/download/v4.0.1.2%2B20261202.nightly/openslide-bin-4.0.1.2%2B20261202.nightly-linux-aarch64.tar.xz",
+      "sha256": "2323b30992b1ed4bc4b1d365c8f65f64572df30f73840eaa97ebe7c836746c19"
     },
     "macos-arm64-x86_64": {
-      "url": "https://github.com/openslide/builds/releases/download/v4.0.1.2%2B20261102.nightly/openslide-bin-4.0.1.2%2B20261102.nightly-macos-arm64-x86_64.tar.xz",
-      "sha256": "df24f56ecfc50e7e591168290876855dbf207963cb0f0433934f206ba78fe7f5"
+      "url": "https://github.com/openslide/builds/releases/download/v4.0.1.2%2B20261202.nightly/openslide-bin-4.0.1.2%2B20261202.nightly-macos-arm64-x86_64.tar.xz",
+      "sha256": "911422ebd00cb4b5f78dd75dcc8dc46745aafdf6f4b29834cd5c4200a991affe"
     }
   }
 }
