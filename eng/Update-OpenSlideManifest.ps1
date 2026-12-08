@@ -1,5 +1,5 @@
 #!/usr/bin/env pwsh
-#requires -Version 7
+#requires -Version 5.1
 <#
 .SYNOPSIS
   Resolves the upstream OpenSlide binary release and writes eng/openslide.json.
@@ -137,6 +137,7 @@ if ($Channel -eq 'nightly') {
     $obj = $ref.object
     while ($obj.type -eq 'tag') { $obj = (Invoke-GitHubApi "repos/openslide/openslide/git/tags/$($obj.sha)").object }
     if ($obj.type -ne 'commit') { throw "Tag v$openslideVersion resolves to '$($obj.type)', not a commit." }
+    if ("$($obj.sha)" -notmatch '^[0-9a-fA-F]{8,}$') { throw "Tag v$openslideVersion resolves to a commit without a usable sha ('$($obj.sha)')." }
     $commit = $obj.sha.Substring(0, 8)
     $date = ([datetime]$release.published_at).ToUniversalTime().ToString('yyyy-MM-dd')
 }
@@ -152,5 +153,5 @@ $manifest = [ordered]@{
     assets           = $assets
 }
 New-Item -ItemType Directory -Force (Split-Path -Parent $OutFile) | Out-Null
-($manifest | ConvertTo-Json -Depth 5) + "`n" | Set-Content -Path $OutFile -NoNewline -Encoding utf8NoBOM
+Set-TextFile -Path $OutFile -Value (($manifest | ConvertTo-Json -Depth 5) + "`n")
 Write-Host "Wrote $OutFile"

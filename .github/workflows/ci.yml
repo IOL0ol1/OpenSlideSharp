@@ -223,6 +223,52 @@ jobs:
         shell: pwsh
         run: ./eng/Report-SyncFailure.ps1 -SelfTest
 
+  scripts-windows:
+    # The eng scripts must also run on Windows PowerShell 5.1: no PowerShell 7 syntax (ternary, ??, -SkipHttpErrorCheck,
+    # -AsArray, -AsHashtable) and no .NET Core-only APIs. This job runs them under powershell.exe instead of pwsh.
+    name: scripts (Windows PowerShell 5.1)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/cache@v6
+        with:
+          path: artifacts/downloads
+          key: openslide-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('eng/openslide.json') }}
+      - name: Check that every eng script parses as Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $failed = 0
+          foreach ($file in Get-ChildItem eng -Include *.ps1, *.psm1 -Recurse) {
+              $tokens = $null
+              $errors = $null
+              [void][System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)
+              if ($errors.Count -gt 0) {
+                  $failed++
+                  Write-Host "::error file=eng/$($file.Name),line=$($errors[0].Extent.StartLineNumber)::$($errors[0].Message)"
+              }
+          }
+          if ($failed -gt 0) { throw "$failed eng file(s) do not parse under Windows PowerShell 5.1: check for PowerShell 7 syntax." }
+      - name: Self-test the release version script
+        shell: powershell
+        run: ./eng/Get-ReleaseVersion.ps1 -SelfTest
+      - name: Self-test the upstream update script
+        shell: powershell
+        run: ./eng/Find-UpstreamUpdate.ps1 -SelfTest
+      - name: Self-test the upstream sync failure report
+        shell: powershell
+        run: ./eng/Report-SyncFailure.ps1 -SelfTest
+      - name: Stage and verify the native OpenSlide binaries
+        shell: powershell
+        run: |
+          ./eng/Get-OpenSlide.ps1 -Platform current
+          ./eng/Get-OpenSlide.ps1 -Platform current -Verify
+
   actionlint:
     runs-on: ubuntu-latest
     timeout-minutes: 10

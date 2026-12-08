@@ -1,6 +1,14 @@
-#requires -Version 7
-# NuGet version parsing and ordering, shared by Get-ReleaseVersion.ps1 and Find-UpstreamUpdate.ps1, plus the retrying web request the sync scripts share.
+#requires -Version 5.1
+# NuGet version parsing and ordering, shared by Get-ReleaseVersion.ps1 and Find-UpstreamUpdate.ps1, plus the web request
+# and text file helpers the eng scripts share.
+# Everything here must also run on Windows PowerShell 5.1: no PowerShell 7 syntax (ternary, ??, -SkipHttpErrorCheck,
+# -AsArray, -AsHashtable) and no .NET Core-only APIs.
 Set-StrictMode -Version Latest
+
+# Windows PowerShell 5.1 negotiates TLS 1.0 by default, which GitHub and nuget.org refuse.
+if ($PSVersionTable.PSVersion.Major -lt 6) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+}
 
 function ConvertTo-NuGetVersion {
     <# Parses 1-4 numeric segments with an optional -prerelease and +metadata. Missing segments count as 0. #>
@@ -64,23 +72,129 @@ function Get-MaxNuGetVersion {
     $max
 }
 
+function Set-TextFile {
+    <# Writes a text file as UTF-8 without BOM, on 5.1 and 7 alike (-Encoding utf8NoBOM exists from 6.0 only, and 5.1's
+       utf8 writes a BOM). #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path, [AllowNull()][string]$Value = '')
+    $full = $PSCmdlet.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    [IO.File]::WriteAllText($full, [string]$Value, [Text.UTF8Encoding]::new($false))
+}
+
+function Add-TextFile {
+    <# Appends text to a file as UTF-8 without BOM. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path, [AllowNull()][string]$Value = '')
+    $full = $PSCmdlet.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    [IO.File]::AppendAllText($full, [string]$Value, [Text.UTF8Encoding]::new($false))
+}
+
+function ConvertTo-TextContent {
+    <# -Invoke-WebRequest's Content as a string; it is bytes when the response could not be decoded as text. #>
+    param($Content)
+    if ($null -eq $Content) { return '' }
+    if ($Content -is [byte[]]) { return [Text.Encoding]::UTF8.GetString($Content) }
+    "$Content"
+}
+
+function Invoke-HttpRequest {
+    <# Invoke-WebRequest that returns the HTTP status instead of throwing on it: StatusCode, Content (text), Headers.
+       -SkipHttpErrorCheck exists from 6.0 only, so on 5.1 the error response is read from the exception instead. #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Uri,
+        [string]$Method = 'GET',
+        [hashtable]$Headers,
+        $Body,
+        [string]$ContentType,
+        [string]$OutFile
+    )
+    $params = @{ Uri = $Uri; Method = $Method; UseBasicParsing = $true }
+    if ($Headers) { $params.Headers = $Headers }
+    if ($null -ne $Body) {
+        $params.Body = $Body
+        $params.ContentType = if ($ContentType) { $ContentType } else { 'application/json; charset=utf-8' }
+    }
+    if ($OutFile) { $params.OutFile = $OutFile; $params.PassThru = $true }
+    if ($PSVersionTable.PSVersion.Major -ge 6) { $params.SkipHttpErrorCheck = $true }
+    try {
+        $r = Invoke-WebRequest @params
+        [pscustomobject]@{ StatusCode = [int]$r.StatusCode; Content = ConvertTo-TextContent $r.Content; Headers = $r.Headers }
+    }
+    catch {
+        $response = $null
+        if ($_.Exception.PSObject.Properties['Response']) { $response = $_.Exception.Response }
+        if ($null -eq $response) { throw }
+        $content = ''
+        try {
+            $stream = $response.GetResponseStream()
+            if ($stream) {
+                $reader = [IO.StreamReader]::new($stream)
+                try { $content = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            }
+        }
+        catch { }
+        [pscustomobject]@{ StatusCode = [int]$response.StatusCode; Content = $content; Headers = $response.Headers }
+    }
+}
+
+function Get-HostArchitecture {
+    <# The machine's architecture, named the way the eng scripts compare it: X64, Arm64, X86, or the raw value.
+       Windows reads ProcessorArchitecture: System.Runtime.InteropServices.RuntimeInformation is a facade assembly that
+       Windows PowerShell 5.1 cannot always resolve (its OSArchitecture then reads as $null), and a 32-bit host must still
+       report the OS architecture, which PROCESSOR_ARCHITEW6432 does. #>
+    [CmdletBinding()]
+    param([bool]$OnWindows)
+    if (-not $OnWindows) {
+        # Not reached on Windows: there the answer comes from the environment. A shadowed facade assembly can leave the
+        # property unreadable, so it is checked rather than assumed.
+        $architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+        if ($null -eq $architecture) { return 'unknown' }
+        return "$architecture"
+    }
+    $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    if (-not $arch) { return 'unknown' }
+    if ($arch -eq 'AMD64') { return 'X64' }
+    if ($arch -eq 'ARM64') { return 'Arm64' }
+    if ($arch -eq 'x86') { return 'X86' }
+    "$arch"
+}
+
+function Invoke-CapturedCommand {
+    <# Runs a native command and returns its Output (stdout and stderr as text) and ExitCode. On 5.1 a native command's
+       stderr becomes an error record, which $ErrorActionPreference = 'Stop' turns into an exception, so the preference
+       is relaxed around the call. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Exe, [string[]]$Arguments = @())
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $output = & $Exe @Arguments 2>&1 | Out-String
+        $exitCode = $LASTEXITCODE
+    }
+    finally { $ErrorActionPreference = $previous }
+    [pscustomobject]@{ Output = $output; ExitCode = $exitCode }
+}
+
 function Invoke-WebRequestWithRetry {
-    <# Invoke-WebRequest (-SkipHttpErrorCheck, so the caller checks the status) that retries HTTP 500/502/503/504 and connection or timeout
-       errors. Total attempts = $DelaySeconds.Count + 1 (default 3, waiting 5 s then 15 s); each retry logs a warning with the reason.
-       Any other status, 4xx included, is returned at once. After the last attempt the last response is returned (or the last error rethrown).
-       -Send (takes the Invoke-WebRequest parameter hashtable) and -Sleep (takes seconds) exist so self-tests need neither network nor waiting. #>
+    <# Invoke-HttpRequest (which returns the status instead of throwing, so the caller checks it) that retries HTTP
+       500/502/503/504 and connection or timeout errors. Total attempts = $DelaySeconds.Count + 1 (default 3, waiting 5 s
+       then 15 s); each retry logs a warning with the reason. Any other status, 4xx included, is returned at once. After
+       the last attempt the last response is returned (or the last error rethrown).
+       -Send (takes the request parameter hashtable) and -Sleep (takes seconds) exist so self-tests need neither network
+       nor waiting. #>
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$Uri,
         [hashtable]$Headers,
         [string]$OutFile,
         [int[]]$DelaySeconds = @(5, 15),
-        [scriptblock]$Send = { param($Params) Invoke-WebRequest @Params },
+        [scriptblock]$Send = { param($Params) Invoke-HttpRequest @Params },
         [scriptblock]$Sleep = { param($Seconds) Start-Sleep -Seconds $Seconds }
     )
-    $params = @{ Uri = $Uri; SkipHttpErrorCheck = $true }
+    $params = @{ Uri = $Uri }
     if ($Headers) { $params.Headers = $Headers }
-    if ($OutFile) { $params.OutFile = $OutFile; $params.PassThru = $true }
+    if ($OutFile) { $params.OutFile = $OutFile }
     $attempts = $DelaySeconds.Count + 1
     for ($attempt = 1; ; $attempt++) {
         $response = $null; $failure = $null
@@ -123,4 +237,4 @@ function Assert-PublishedNuGetVersions {
     [string[]]@($Versions)
 }
 
-Export-ModuleMember -Function ConvertTo-NuGetVersion, Compare-NuGetVersion, Get-MaxNuGetVersion, Invoke-WebRequestWithRetry, Get-PublishedNuGetVersions, Assert-PublishedNuGetVersions
+Export-ModuleMember -Function ConvertTo-NuGetVersion, Compare-NuGetVersion, Get-MaxNuGetVersion, Invoke-WebRequestWithRetry, Get-PublishedNuGetVersions, Assert-PublishedNuGetVersions, Invoke-HttpRequest, Invoke-CapturedCommand, Get-HostArchitecture, Set-TextFile, Add-TextFile

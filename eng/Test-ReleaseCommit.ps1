@@ -1,5 +1,5 @@
 #!/usr/bin/env pwsh
-#requires -Version 7
+#requires -Version 5.1
 <#
 .SYNOPSIS
   Checks that a commit may be released, so that nuget.org never gets older code under a newer version, nor one version
@@ -35,7 +35,11 @@ if (-not $Repository) { $Repository = Split-Path -Parent $PSScriptRoot }
 
 # The lines git prints (none when it prints nothing).
 function Invoke-Git {
-    $out = & git -C $Repository @args
+    # git writes to stderr when a ref does not exist, which the callers expect to read as an exit code: 5.1 turns that
+    # stderr into an exception under -ErrorActionPreference Stop, so the preference is relaxed around the call.
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $out = & git -C $Repository @args } finally { $ErrorActionPreference = $previous }
     if ($LASTEXITCODE -ne 0) { throw "git $($args -join ' ') failed with exit code $LASTEXITCODE." }
     foreach ($line in @($out)) { if ($null -ne $line) { $line } }
 }
@@ -98,11 +102,10 @@ else {
     foreach ($id in $ids) {
         $lowerId = $id.ToLowerInvariant()
         $url = "https://api.nuget.org/v3-flatcontainer/$lowerId/$($Version.ToLowerInvariant())/$lowerId.nuspec"
-        $response = Invoke-WebRequest -Uri $url -SkipHttpErrorCheck -Headers @{ 'User-Agent' = 'OpenSlideSharp-release' }
+        $response = Invoke-HttpRequest -Uri $url -Headers @{ 'User-Agent' = 'OpenSlideSharp-release' }
         if ($response.StatusCode -eq 404) { Write-Host "$id $Version is not on nuget.org."; continue }
         if ($response.StatusCode -ne 200) { throw "GET $url returned HTTP $($response.StatusCode)." }
-        $content = $response.Content -is [byte[]] ? [Text.Encoding]::UTF8.GetString($response.Content) : $response.Content
-        $built = Get-NuspecCommit $content "$id $Version on nuget.org"
+        $built = Get-NuspecCommit $response.Content "$id $Version on nuget.org"
         if ($built -ne $commit) {
             throw "$id $Version is on nuget.org already, built from commit $built, not ${commit}: this commit's packages must not join that version."
         }

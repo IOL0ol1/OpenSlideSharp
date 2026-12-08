@@ -1,4 +1,4 @@
-#requires -Version 7
+#requires -Version 5.1
 <#
 Packs OpenSlideSharp, OpenSlideSharp.SkiaSharp, OpenSlideSharp.runtime, OpenSlideSharp.AspNetCore and the
 OpenSlideSharp.Tool .NET tool into artifacts/smoke-feed and proves the nupkgs work for real consumers (net10.0,
@@ -34,6 +34,11 @@ $ErrorActionPreference = 'Stop'
 if ($SkipPack -and $PackOnly) { throw '-SkipPack and -PackOnly cannot be used together.' }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Import-Module (Join-Path $PSScriptRoot 'LocalFeed.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'NuGetVersion.psm1') -Force
+
+# $IsWindows exists from PowerShell 6.0 on; Windows PowerShell (Desktop edition) is always Windows, whatever variables
+# a module in the session may have defined.
+$onWindows = if ($PSVersionTable.PSEdition -eq 'Desktop') { $true } else { [bool]$IsWindows }
 
 $root = Split-Path -Parent $PSScriptRoot
 $artifacts = Join-Path $root 'artifacts'
@@ -49,9 +54,10 @@ function Invoke-Native {
 }
 
 # Start clean: no stale feeds, caches or outputs. With -SkipPack the feed is the input, so keep it.
+# Per item: a bare pipeline into Remove-Item fails on 5.1 when there is nothing to remove.
 Get-ChildItem $artifacts -Filter 'smoke*' -ErrorAction SilentlyContinue |
     Where-Object { -not ($SkipPack -and $_.Name -eq 'smoke-feed') } |
-    Remove-Item -Recurse -Force
+    ForEach-Object { Remove-Item $_.FullName -Recurse -Force }
 New-Item -ItemType Directory -Force $feed | Out-Null
 
 # 1. Pack all packages (or, with -SkipPack, require them to be in the feed already).
@@ -321,31 +327,45 @@ $env:NUGET_PACKAGES = $packages
 function Build-Smoke {
     param([string]$Name, [string]$Tfm, [string[]]$Extra)
     $out = Join-Path $artifacts "smoke/$Name"
-    $log = & dotnet (@('build', $smokeProj, '-c', 'Release', '-f', $Tfm, '--artifacts-path', $out, "-p:OpenSlideSharpVersion=$Version") + $Extra) 2>&1 | Out-String
-    $code = $LASTEXITCODE
+    $result = Invoke-CapturedCommand 'dotnet' (@('build', $smokeProj, '-c', 'Release', '-f', $Tfm, '--artifacts-path', $out, "-p:OpenSlideSharpVersion=$Version") + $Extra)
+    $log = $result.Output
     Write-Host $log
-    if ($code -ne 0) { throw "[$Name] dotnet build failed with exit code $code" }
+    if ($result.ExitCode -ne 0) { throw "[$Name] dotnet build failed with exit code $($result.ExitCode)" }
     Assert-RestoredFromFeed -AssetsFile (Join-Path $out 'obj/PackageSmoke/project.assets.json') -Feed $feed -Require 'OpenSlideSharp'
     return [pscustomobject]@{ Bin = (Join-Path $out "bin/PackageSmoke/release_$Tfm"); Log = $log }
 }
 
 # Reads the target architecture a managed assembly was compiled for: x64, x86, anycpu or anycpu32bitpreferred.
+# System.Reflection.Metadata (PEReader) is .NET Core only, so the PE headers are read directly.
 function Get-AssemblyArch([string]$Path) {
-    $stream = [IO.File]::OpenRead($Path)
-    try {
-        $pe = [Reflection.PortableExecutable.PEReader]::new($stream)
-        try {
-            $machine = $pe.PEHeaders.CoffHeader.Machine
-            $flags = $pe.PEHeaders.CorHeader.Flags
-            if ($machine -eq [Reflection.PortableExecutable.Machine]::Amd64) { return 'x64' }
-            if ($machine -ne [Reflection.PortableExecutable.Machine]::I386) { return "$machine" }
-            if ($flags.HasFlag([Reflection.PortableExecutable.CorFlags]::Requires32Bit)) { return 'x86' }
-            if ($flags.HasFlag([Reflection.PortableExecutable.CorFlags]::Prefers32Bit)) { return 'anycpu32bitpreferred' }
-            return 'anycpu'
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    if ($bytes.Length -lt 0x40 -or [BitConverter]::ToUInt16($bytes, 0) -ne 0x5A4D) { throw "$Path is not a PE file." }
+    $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+    if ([BitConverter]::ToUInt32($bytes, $pe) -ne 0x00004550) { throw "$Path is not a PE file." }
+    $coff = $pe + 4
+    $machine = [BitConverter]::ToUInt16($bytes, $coff)
+    $optional = $coff + 20
+    $sections = $optional + [BitConverter]::ToUInt16($bytes, $coff + 16)
+    $sectionCount = [BitConverter]::ToUInt16($bytes, $coff + 2)
+    # The CLR runtime header (data directory 14) holds the CorFlags: ILONLY, 32BITREQUIRED, 32BITPREFERRED.
+    $flags = 0
+    $corRva = [BitConverter]::ToUInt32($bytes, $optional + $(if ([BitConverter]::ToUInt16($bytes, $optional) -eq 0x20B) { 112 } else { 96 }) + 14 * 8)
+    if ($corRva -ne 0) {
+        for ($i = 0; $i -lt $sectionCount; $i++) {
+            $section = $sections + 40 * $i
+            $virtualAddress = [BitConverter]::ToUInt32($bytes, $section + 12)
+            $size = [Math]::Max([BitConverter]::ToUInt32($bytes, $section + 8), [BitConverter]::ToUInt32($bytes, $section + 16))
+            if ($corRva -lt $virtualAddress -or $corRva -ge $virtualAddress + $size) { continue }
+            $offset = $corRva - $virtualAddress + [BitConverter]::ToInt32($bytes, $section + 20)
+            $flags = [BitConverter]::ToUInt32($bytes, $offset + 16)
+            break
         }
-        finally { $pe.Dispose() }
     }
-    finally { $stream.Dispose() }
+    if ($machine -eq 0x8664) { return 'x64' }                       # AMD64
+    if ($machine -ne 0x014C) { return ('machine 0x{0:x4}' -f $machine) }
+    if ($flags -band 0x00000002) { return 'x86' }                    # Requires32Bit
+    if ($flags -band 0x00020000) { return 'anycpu32bitpreferred' }   # Prefers32Bit
+    return 'anycpu'
 }
 
 function Invoke-Smoke {
@@ -365,11 +385,11 @@ function Invoke-Smoke {
         if ($dlls.Count -ne 1 -or $dlls[0].DirectoryName -ne [IO.Path]::GetFullPath($bin)) {
             throw "[$Name] expected exactly one libopenslide-1.dll directly in $bin, found $($dlls.Count)"
         }
-        $output = & $assembly $fixture 2>&1
+        $result = Invoke-CapturedCommand $assembly @($fixture)
     }
-    else { $output = & dotnet $assembly $fixture 2>&1 }
-    $code = $LASTEXITCODE
-    $text = ($output | Out-String)
+    else { $result = Invoke-CapturedCommand 'dotnet' @($assembly, $fixture) }
+    $code = $result.ExitCode
+    $text = $result.Output
     Write-Host $text
     if ($code -ne $ExpectedExit) { throw "[$Name] expected exit code $ExpectedExit, got $code" }
     if ($text -notmatch [regex]::Escape($ExpectedText)) { throw "[$Name] output does not contain '$ExpectedText'" }
@@ -382,7 +402,7 @@ function Invoke-Smoke {
 Invoke-Smoke -Name 'net10.0' -Tfm 'net10.0' -Extra @() -ExpectedArch 'anycpu' -ExpectedExit 0 -ExpectedText 'vendor=aperio'
 # An ASP.NET Core app that serves the slide through OpenSlideSharp.AspNetCore and fetches a DZI, a tile and zarr.json.
 Invoke-Smoke -Name 'aspnetcore' -Tfm 'net10.0' -Extra @('-p:SmokeAspNetCore=true') -ExpectedArch 'anycpu' -ExpectedExit 0 -ExpectedText 'aspnetcore=ok'
-if ($IsWindows) {
+if ($onWindows) {
     Invoke-Smoke -Name 'net48' -Tfm 'net48' -Extra @() -ExpectedArch 'x64' -ExpectedExit 0 -ExpectedText 'vendor=aperio'
     # A default .NET Framework console app: AnyCPU, for which the SDK infers the win-x86 RuntimeIdentifier.
     Invoke-Smoke -Name 'net48-anycpu' -Tfm 'net48' -Extra @('-p:SmokeAnyCpu=true') -ExpectedArch 'anycpu' -ExpectedExit 0 -ExpectedText 'vendor=aperio'
@@ -400,7 +420,7 @@ Invoke-Smoke -Name 'no-runtime' -Tfm 'net10.0' -Extra @('-p:WithoutRuntime=true'
 # 5. The tool, installed from the feed the way users install it, exports Deep Zoom tiles.
 Write-Host '== smoke: openslide-sharp tool'
 # Keep the tool path short: Windows does not load a native library whose path is longer than MAX_PATH (260).
-$toolTemp = Join-Path ($env:RUNNER_TEMP ? $env:RUNNER_TEMP : [IO.Path]::GetTempPath()) ('oss-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+$toolTemp = Join-Path $(if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }) ('oss-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 try {
     $toolPath = Join-Path $toolTemp 'bin'
     # From the feed only: a tool package has no dependencies, so the feed is its only source.
@@ -410,7 +430,7 @@ try {
     if ((Get-NupkgSha512 $installed) -cne (Get-NupkgSha512 (Join-Path $feed "OpenSlideSharp.Tool.$Version.nupkg"))) {
         throw "[tool] the installed $installed is not the feed's OpenSlideSharp.Tool.$Version.nupkg"
     }
-    $toolExe = Join-Path $toolPath $(if ($IsWindows) { 'openslide-sharp.exe' } else { 'openslide-sharp' })
+    $toolExe = Join-Path $toolPath $(if ($onWindows) { 'openslide-sharp.exe' } else { 'openslide-sharp' })
     $toolOut = Join-Path $toolTemp 'small'
     Invoke-Native $toolExe @('deepzoom', $fixture, '-o', $toolOut)
     if (-not (Test-Path -PathType Leaf "$toolOut.dzi")) { throw "[tool] $toolOut.dzi was not written" }
@@ -430,7 +450,7 @@ Write-Host '== smoke: viewer (self-contained single file)'
     -ArtifactsPath (Join-Path $artifacts 'smoke/viewer')
 
 # 7. Native C++ consumer (Visual Studio vcxproj via packages.config), Windows only.
-if ($IsWindows) {
+if ($onWindows) {
     $cppProj = Join-Path $root 'test/NativeCppSmoke'
     # nuget.exe is pinned to one release (see https://dist.nuget.org/tools.json) and used only with this sha256.
     $nugetVersion = '8.0.0'
@@ -473,9 +493,9 @@ if ($IsWindows) {
     Invoke-Native $msbuild @($vcxproj, '/nologo', '/v:minimal', '/p:Configuration=Release', '/p:Platform=x64', "/p:OpenSlideRuntimeVersion=$Version")
     $exe = Join-Path $cppProj 'x64/Release/NativeCppSmoke.exe'
     if (-not (Test-Path (Join-Path (Split-Path $exe) 'libopenslide-1.dll'))) { throw 'libopenslide-1.dll was not copied beside the exe' }
-    $output = & $exe $fixture 2>&1
-    $code = $LASTEXITCODE
-    $text = ($output | Out-String)
+    $result = Invoke-CapturedCommand $exe @($fixture)
+    $code = $result.ExitCode
+    $text = $result.Output
     Write-Host $text
     if ($code -ne 0) { throw "[native C++] expected exit code 0, got $code" }
     if ($text -notmatch 'version=4\.') { throw "[native C++] output lacks 'version=4.'" }
@@ -483,9 +503,9 @@ if ($IsWindows) {
     Write-Host 'PASS: native C++ x64'
 
     # Win32 must be rejected with an explanation.
-    $out32 = & $msbuild $vcxproj /nologo /v:minimal /p:Configuration=Release /p:Platform=Win32 "/p:OpenSlideRuntimeVersion=$Version" 2>&1
-    $code32 = $LASTEXITCODE
-    $text32 = ($out32 | Out-String)
+    $result32 = Invoke-CapturedCommand $msbuild @($vcxproj, '/nologo', '/v:minimal', '/p:Configuration=Release', '/p:Platform=Win32', "/p:OpenSlideRuntimeVersion=$Version")
+    $code32 = $result32.ExitCode
+    $text32 = $result32.Output
     # The expected MSBuild error is not echoed on success: CI problem matchers would report it as a failure.
     if ($code32 -eq 0) { Write-Host $text32; throw '[native C++ Win32] build unexpectedly succeeded' }
     if ($text32 -notmatch 'Windows binaries for x64 only') { Write-Host $text32; throw "[native C++ Win32] output lacks 'Windows binaries for x64 only'" }

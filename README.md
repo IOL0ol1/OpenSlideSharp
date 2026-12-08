@@ -155,7 +155,7 @@ On Windows, corrupt JPEG or PNG data in a slide terminates the whole process wit
 
 ## Building from source
 
-Requires the .NET 10 SDK and PowerShell 7.
+Requires the .NET 10 SDK. The `eng/` scripts also run under Windows PowerShell 5.1; the commands below use `pwsh`.
 
 ```sh
 pwsh eng/Get-OpenSlide.ps1    # download the native OpenSlide pinned in eng/openslide.json

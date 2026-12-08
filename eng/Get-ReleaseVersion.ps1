@@ -1,5 +1,5 @@
 #!/usr/bin/env pwsh
-#requires -Version 7
+#requires -Version 5.1
 <#
 .SYNOPSIS
   Computes the NuGet release version for the current eng/openslide.json and prints it, with the release metadata, as JSON.
@@ -57,7 +57,7 @@ function Get-PreviousRelease([string]$Version, [string[]]$Tags, [scriptblock]$Ch
     $channel = if ($ChannelOfTag) { & $ChannelOfTag $previousTag } else { $null }
     if ($channel -notin 'nightly', 'stable') {
         $labels = (ConvertTo-NuGetVersion $previous).Labels
-        $channel = ($labels.Count -gt 0 -and $labels[0] -eq 'nightly') ? 'nightly' : 'stable'
+        $channel = if ($labels.Count -gt 0 -and $labels[0] -eq 'nightly') { 'nightly' } else { 'stable' }
     }
     [pscustomobject]@{ Version = $previous; Channel = $channel }
 }
@@ -69,6 +69,10 @@ function Get-ReleaseVersionInfo {
     $ExistingTags = @($ExistingTags) + @(@($PublishedVersions) | Where-Object { $_ } | ForEach-Object { "v$_" })
     $core = ($bin -split '\+')[0]
     if ($core -notmatch '^\d+(\.\d+){2,3}$') { throw "Unsupported binVersion '$bin'." }
+    # Used for the nightly version and the informational version, so it must be usable before anything is built.
+    if ([string]$Manifest.openslideCommit -notmatch '^[0-9a-fA-F]{8,}$') {
+        throw "openslideCommit '$($Manifest.openslideCommit)' in the manifest is not a commit id."
+    }
     $nums = [int[]]@($core -split '\.')
     while ($nums.Count -lt 4) { $nums += 0 }
     $nightlyBase = '{0}.{1}.{2}.{3}-nightly.{4}.g{5}' -f $nums[0], $nums[1], $nums[2], ($nums[3] + 1),
@@ -228,10 +232,13 @@ if ($SelfTest) {
         $byManifest -notmatch 'OpenSlideSharp\.Native' -and $byForm -match [regex]::Escape("previous release, ``$stableBasedRelease``") -and
         $nightlyByManifest -match 'OpenSlideSharp\.Native' }
 
-    foreach ($r in $results) { Write-Host ("{0} {1}" -f ($r.Ok ? 'PASS' : 'FAIL'), $r.Name) }
+    foreach ($r in $results) {
+        $status = if ($r.Ok) { 'PASS' } else { 'FAIL' }
+        Write-Host ("{0} {1}" -f $status, $r.Name)
+    }
     $failed = @($results | Where-Object { -not $_.Ok }).Count
     Write-Host "$($results.Count - $failed) passed, $failed failed"
-    exit ($failed -gt 0 ? 1 : 0)
+    exit $(if ($failed -gt 0) { 1 } else { 0 })
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -244,11 +251,15 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "git tag --list failed with exit code $LASTEXITCODE." }
     }
     # The channel in eng/openslide.json of a tagged commit; $null for a tag that is not here or has no manifest (1.x).
+    # git writes to stderr for a tag that is not here, and 5.1 turns that into an exception under
+    # -ErrorActionPreference Stop, so the call is guarded.
     $channelOfTag = {
         param([string]$Tag)
-        $json = git -C $repoRoot show "refs/tags/${Tag}:eng/openslide.json" 2> $null
-        if ($LASTEXITCODE -ne 0) { return $null }
-        try { [string](($json -join "`n") | ConvertFrom-Json).channel } catch { $null }
+        try {
+            $json = git -C $repoRoot show "refs/tags/${Tag}:eng/openslide.json" 2> $null
+            if ($LASTEXITCODE -ne 0) { return $null }
+            [string](($json -join "`n") | ConvertFrom-Json).channel
+        } catch { $null }
     }
     Get-ReleaseVersionInfo -Manifest $manifestObject -PublishedVersions $PublishedVersions -ExistingTags $ExistingTags -ChannelOfTag $channelOfTag |
         ConvertTo-Json -Depth 3

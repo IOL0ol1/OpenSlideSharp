@@ -1,5 +1,5 @@
 #!/usr/bin/env pwsh
-#requires -Version 7
+#requires -Version 5.1
 <#
 .SYNOPSIS
   Downloads, verifies and extracts the OpenSlide binaries pinned in eng/openslide.json.
@@ -33,6 +33,13 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+Import-Module (Join-Path $PSScriptRoot 'NuGetVersion.psm1') -Force
+
+# $IsWindows/$IsLinux/$IsMacOS exist from PowerShell 6.0 on; Windows PowerShell (Desktop edition) is always Windows,
+# whatever variables a module in the session may have defined.
+$onWindows = if ($PSVersionTable.PSEdition -eq 'Desktop') { $true } else { [bool]$IsWindows }
+$onLinux = if ($PSVersionTable.PSEdition -eq 'Desktop') { $false } else { [bool]$IsLinux }
+$onMacOS = if ($PSVersionTable.PSEdition -eq 'Desktop') { $false } else { [bool]$IsMacOS }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 if (-not $Manifest) { $Manifest = Join-Path $repoRoot 'eng/openslide.json' }
@@ -44,17 +51,23 @@ $allKeys = @($m.assets.PSObject.Properties.Name)
 if (-not $m.source -or -not $m.source.url -or -not $m.source.sha256) {
     throw "$Manifest has no source tarball (source.url and source.sha256). Run eng/Update-OpenSlideManifest.ps1 to regenerate it."
 }
+# Every archive needs both too: a missing sha256 would otherwise reach .ToLowerInvariant() as $null.
+foreach ($key in $allKeys) {
+    if (-not $m.assets.$key.url -or -not $m.assets.$key.sha256) {
+        throw "$Manifest has no url and sha256 for the '$key' asset. Run eng/Update-OpenSlideManifest.ps1 to regenerate it."
+    }
+}
 
 # --- choose archives -------------------------------------------------------
 $keys = foreach ($p in $Platform) {
     switch ($p) {
         'all' { $allKeys }
         'current' {
-            $arch = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
-            if ($IsWindows -and $arch -eq 'X64') { 'windows-x64' }
-            elseif ($IsLinux -and $arch -eq 'X64') { 'linux-x86_64' }
-            elseif ($IsLinux -and $arch -eq 'Arm64') { 'linux-aarch64' }
-            elseif ($IsMacOS) { 'macos-arm64-x86_64' }
+            $arch = Get-HostArchitecture $onWindows
+            if ($onWindows -and $arch -eq 'X64') { 'windows-x64' }
+            elseif ($onLinux -and $arch -eq 'X64') { 'linux-x86_64' }
+            elseif ($onLinux -and $arch -eq 'Arm64') { 'linux-aarch64' }
+            elseif ($onMacOS) { 'macos-arm64-x86_64' }
             else { throw "No OpenSlide binaries are published for this platform ($arch)." }
         }
         default {
@@ -77,6 +90,19 @@ $binInfo = [ordered]@{
 $binInfoJson = (($binInfo | ConvertTo-Json -Depth 5) -replace "`r`n", "`n") + "`n"
 $binInfoPath = Join-Path $Destination 'openslide-bin.json'
 
+# openslide-bin.json holds exactly what the manifest pins. It is compared as JSON, not as text: ConvertTo-Json formats
+# differently on 5.1 and 7 (indent and the spacing after ':'), so a file written by either engine must be accepted by both.
+function Test-BinInfo([string]$Path) {
+    if (-not (Test-Path -PathType Leaf $Path)) { return $false }
+    try { $staged = Get-Content $Path -Raw | ConvertFrom-Json } catch { return $false }
+    if ($null -eq $staged) { return $false }
+    if ((@($staged.PSObject.Properties.Name) -join ',') -cne 'channel,binVersion,openslideVersion,openslideCommit,date,source') { return $false }
+    foreach ($name in 'channel', 'binVersion', 'openslideVersion', 'openslideCommit', 'date') {
+        if ("$($staged.$name)" -cne "$($binInfo[$name])") { return $false }
+    }
+    "$($staged.source.url)" -ceq "$($binInfo.source.url)" -and "$($staged.source.sha256)" -ceq "$($binInfo.source.sha256)"
+}
+
 # --- stamp -----------------------------------------------------------------
 $stampPath = Join-Path $Destination '.stamp'
 function Read-Stamp {
@@ -91,7 +117,9 @@ function Read-Stamp {
 }
 function Save-Stamp($Stamp) {
     [string[]]$lines = @($Stamp.GetEnumerator() | ForEach-Object { "$($_.Key) $($_.Value)" })
-    Set-Content -Path $stampPath -Value $lines -Encoding utf8NoBOM
+    $text = $lines -join "`n"
+    if ($lines.Count -gt 0) { $text += "`n" }
+    Set-TextFile -Path $stampPath -Value $text
 }
 
 # --- helpers ---------------------------------------------------------------
@@ -114,10 +142,10 @@ function Get-Archive([string]$Key) {
         $part = "$path.part"
         Remove-Item $part -Force -ErrorAction SilentlyContinue
         try {
-            Invoke-WebRequest -Uri $asset.url -OutFile $part
+            Invoke-WebRequest -Uri $asset.url -OutFile $part -UseBasicParsing
         } catch {
             Remove-Item $part -Force -ErrorAction SilentlyContinue
-            $status = $_.Exception.Response.StatusCode.value__
+            $status = if ($_.Exception.PSObject.Properties['Response'] -and $_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
             if ($status -eq 404) {
                 throw "$name is no longer available upstream (HTTP 404: $($asset.url)). Nightly builds expire; run eng/Update-OpenSlideManifest.ps1 to refresh $Manifest."
             }
@@ -140,7 +168,7 @@ function Expand-OpenSlideArchive([string]$Archive, [string]$To) {
     }
     # Prefer the OS bsdtar on Windows (Git for Windows' GNU tar mistakes "E:" for a remote host).
     $tar = 'tar'
-    if ($IsWindows -and (Test-Path "$env:SystemRoot\System32\tar.exe")) { $tar = "$env:SystemRoot\System32\tar.exe" }
+    if ($onWindows -and (Test-Path "$env:SystemRoot\System32\tar.exe")) { $tar = "$env:SystemRoot\System32\tar.exe" }
     # Symlinks (libopenslide.so, .so.1, .dylib) are excluded: they cannot be created on Windows and are not needed.
     Push-Location (Split-Path -Parent $Archive)
     try {
@@ -187,7 +215,7 @@ function Test-Staged {
         if (-not $entry.PSIsContainer -or $entry.Name -notin $allKeys) { $problems.Add("licenses/$($entry.Name) is not the licenses folder of an archive in the manifest") }
     }
     if (-not (Test-Path -PathType Leaf $binInfoPath)) { $problems.Add('openslide-bin.json is missing') }
-    elseif (((Get-Content $binInfoPath -Raw) -replace "`r`n", "`n") -cne $binInfoJson) { $problems.Add('openslide-bin.json does not match the manifest') }
+    elseif (-not (Test-BinInfo $binInfoPath)) { $problems.Add('openslide-bin.json does not match the manifest') }
     if ($problems.Count -gt 0) {
         throw "$Destination does not hold what $Manifest pins:`n  - $($problems -join "`n  - ")`nRun eng/Get-OpenSlide.ps1 -Platform $($Platform -join ',') -Force."
     }
@@ -205,9 +233,10 @@ New-Item -ItemType Directory -Force $Destination | Out-Null
 # Earlier versions put the licenses/, VERSIONS.md, versions.json and CHANGELOG.md of whichever archive came last at
 # the root; remove them so that only the per-archive folders remain.
 foreach ($file in 'VERSIONS.md', 'versions.json', 'CHANGELOG.md') { Remove-Item (Join-Path $Destination $file) -Force -ErrorAction SilentlyContinue }
+# Per item: a bare pipeline into Remove-Item fails on 5.1 when there is nothing to remove.
 Get-ChildItem (Join-Path $Destination 'licenses') -Force -ErrorAction SilentlyContinue |
     Where-Object { -not $_.PSIsContainer -or $_.Name -notin $allKeys } |
-    Remove-Item -Recurse -Force
+    ForEach-Object { Remove-Item $_.FullName -Recurse -Force }
 
 $stamp = Read-Stamp
 foreach ($key in $keys) {
@@ -274,8 +303,8 @@ foreach ($key in $keys) {
     Write-Host "Extracted $key"
 }
 
-if (-not (Test-Path -PathType Leaf $binInfoPath) -or (Get-Content $binInfoPath -Raw) -cne $binInfoJson) {
-    Set-Content -Path $binInfoPath -Value $binInfoJson -NoNewline -Encoding utf8NoBOM
+if (-not (Test-BinInfo $binInfoPath)) {
+    Set-TextFile -Path $binInfoPath -Value $binInfoJson
     Write-Host "Wrote $binInfoPath"
 }
 

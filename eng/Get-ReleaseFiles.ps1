@@ -1,5 +1,5 @@
 #!/usr/bin/env pwsh
-#requires -Version 7
+#requires -Version 5.1
 <#
 .SYNOPSIS
   Completes and checks the files of an OpenSlideSharp GitHub release, gathered in one folder.
@@ -21,6 +21,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+Import-Module (Join-Path $PSScriptRoot 'NuGetVersion.psm1') -Force
 
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $Manifest) { $Manifest = Join-Path $root 'eng/openslide.json' }
@@ -36,7 +37,7 @@ $part = "$source.part"
 Remove-Item $source, $part -Force -ErrorAction SilentlyContinue
 try {
     Write-Host "Downloading $($m.source.url)"
-    $response = Invoke-WebRequest -Uri $m.source.url -OutFile $part -SkipHttpErrorCheck -PassThru
+    $response = Invoke-HttpRequest -Uri $m.source.url -OutFile $part
     if ($response.StatusCode -ne 200) { throw "GET $($m.source.url) returned HTTP $($response.StatusCode)." }
     $actual = Get-Sha256 $part
     if ($actual -ne $sourceSha) { throw "$sourceName has sha256 $actual, but $Manifest pins $sourceSha." }
@@ -61,4 +62,4 @@ $table = @('| File | Size | sha256 |', '|---|--:|---|') + @($expected | ForEach-
         '| `{0}` | {1:N1} MB | `{2}` |' -f $_, ($file.Length / 1MB), (Get-Sha256 $file.FullName)
     })
 $table | ForEach-Object { Write-Host $_ }
-if ($env:GITHUB_STEP_SUMMARY) { Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $table -Encoding utf8 }
+if ($env:GITHUB_STEP_SUMMARY) { Add-TextFile -Path $env:GITHUB_STEP_SUMMARY -Value (($table -join "`n") + "`n") }

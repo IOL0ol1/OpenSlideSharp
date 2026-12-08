@@ -1,5 +1,5 @@
 #!/usr/bin/env pwsh
-#requires -Version 7
+#requires -Version 5.1
 <#
 .SYNOPSIS
   Publishes the desktop viewer the way its releases ship it: self-contained, one executable and its licenses/, with
@@ -38,6 +38,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Import-Module (Join-Path $PSScriptRoot 'LocalFeed.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'NuGetVersion.psm1') -Force
 
 $root = Split-Path -Parent $PSScriptRoot
 $fixture = Join-Path $root 'test/OpenSlideSharp.Tests/Fixtures/small.svs'
@@ -52,13 +53,26 @@ function Invoke-Native {
 # A path relative to the current location, as PowerShell (not the process) sees it.
 function Get-FullPath([string]$Path) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path) }
 
-$hostArch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+# A path relative to $Base, with forward slashes: [IO.Path]::GetRelativePath is .NET Core only.
+function Get-RelativeTo([string]$Base, [string]$Path) {
+    $baseFull = [IO.Path]::GetFullPath($Base).TrimEnd('\', '/')
+    $full = [IO.Path]::GetFullPath($Path)
+    ($full.Substring($baseFull.Length).TrimStart('\', '/')) -replace '\\', '/'
+}
+
+# $IsWindows/$IsLinux/$IsMacOS exist from PowerShell 6.0 on; Windows PowerShell (Desktop edition) is always Windows,
+# whatever variables a module in the session may have defined.
+$onWindows = if ($PSVersionTable.PSEdition -eq 'Desktop') { $true } else { [bool]$IsWindows }
+$onLinux = if ($PSVersionTable.PSEdition -eq 'Desktop') { $false } else { [bool]$IsLinux }
+$onMacOS = if ($PSVersionTable.PSEdition -eq 'Desktop') { $false } else { [bool]$IsMacOS }
+
+$hostArch = Get-HostArchitecture $onWindows
 # Picked the way eng/Get-OpenSlide.ps1 picks this machine's binaries.
-$hostRid = if ($IsWindows -and $hostArch -eq 'X64') { 'win-x64' }
-elseif ($IsLinux -and $hostArch -eq 'X64') { 'linux-x64' }
-elseif ($IsLinux -and $hostArch -eq 'Arm64') { 'linux-arm64' }
-elseif ($IsMacOS -and $hostArch -eq 'Arm64') { 'osx-arm64' }
-elseif ($IsMacOS -and $hostArch -eq 'X64') { 'osx-x64' }
+$hostRid = if ($onWindows -and $hostArch -eq 'X64') { 'win-x64' }
+elseif ($onLinux -and $hostArch -eq 'X64') { 'linux-x64' }
+elseif ($onLinux -and $hostArch -eq 'Arm64') { 'linux-arm64' }
+elseif ($onMacOS -and $hostArch -eq 'Arm64') { 'osx-arm64' }
+elseif ($onMacOS -and $hostArch -eq 'X64') { 'osx-x64' }
 if (-not $Rid) {
     if (-not $hostRid) { throw "OpenSlide publishes no binaries for this platform ($hostArch); pass -Rid." }
     $Rid = $hostRid
@@ -70,7 +84,7 @@ if (-not $binKey) { throw "openslide-bin has no build for '$Rid'. Use win-x64, l
 $Feed = Get-FullPath $Feed
 $runtimeNupkg = Join-Path $Feed "OpenSlideSharp.runtime.$Version.nupkg"
 if (-not (Test-Path -PathType Leaf $runtimeNupkg)) { throw "$runtimeNupkg not found: the viewer takes the native OpenSlide library from it." }
-$ArtifactsPath = Get-FullPath ($ArtifactsPath ? $ArtifactsPath : (Join-Path $root "artifacts/viewer/$Rid"))
+$ArtifactsPath = Get-FullPath $(if ($ArtifactsPath) { $ArtifactsPath } else { Join-Path $root "artifacts/viewer/$Rid" })
 $publish = Join-Path $ArtifactsPath "publish/OpenSlideSharp.Viewer/release_$Rid"
 # The folder must hold this publish's files only.
 Remove-Item $publish -Recurse -Force -ErrorAction SilentlyContinue
@@ -87,9 +101,9 @@ Assert-RestoredFromFeed -AssetsFile (Join-Path $ArtifactsPath 'obj/OpenSlideShar
 
 # The publish folder is exactly what a release archives: the executable, with the native libraries inside it, and
 # licenses/ with the notices of what it contains.
-$exeName = $Rid.StartsWith('win-') ? 'OpenSlideSharp.Viewer.exe' : 'OpenSlideSharp.Viewer'
+$exeName = if ($Rid.StartsWith('win-')) { 'OpenSlideSharp.Viewer.exe' } else { 'OpenSlideSharp.Viewer' }
 $published = @(Get-ChildItem $publish -Recurse -File | ForEach-Object {
-        [pscustomobject]@{ Path = [IO.Path]::GetRelativePath($publish, $_.FullName) -replace '\\', '/'; Length = $_.Length }
+        [pscustomobject]@{ Path = Get-RelativeTo $publish $_.FullName; Length = $_.Length }
     })
 $published | ForEach-Object { Write-Host ("published: {0} ({1:N1} KB)" -f $_.Path, ($_.Length / 1KB)) }
 $paths = @($published | ForEach-Object Path)
@@ -128,9 +142,10 @@ if ($Rid -eq $hostRid) {
     Remove-Item $extract -Recurse -Force -ErrorAction SilentlyContinue
     $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR = $extract
     try {
-        # Piped, so that PowerShell waits for the viewer, a GUI program on Windows, and captures what it prints.
-        $output = & (Join-Path $publish $exeName) --check $fixture 2>&1 | Out-String
-        $code = $LASTEXITCODE
+        # Captured, so that PowerShell waits for the viewer, a GUI program on Windows, and keeps what it prints.
+        $result = Invoke-CapturedCommand (Join-Path $publish $exeName) @('--check', $fixture)
+        $output = $result.Output
+        $code = $result.ExitCode
     }
     finally {
         Remove-Item Env:DOTNET_BUNDLE_EXTRACT_BASE_DIR -ErrorAction SilentlyContinue
@@ -155,7 +170,7 @@ if ($ArchiveDirectory) {
     New-Item -ItemType Directory -Force $ArchiveDirectory | Out-Null
     $files = @(Get-ChildItem $publish -Recurse -File | Sort-Object FullName)
     $dirs = @(Get-ChildItem $publish -Recurse -Directory | Sort-Object FullName)
-    function Get-EntryName($Item) { [IO.Path]::GetRelativePath($publish, $Item.FullName) -replace '\\', '/' }
+    function Get-EntryName($Item) { Get-RelativeTo $publish $Item.FullName }
     if ($Rid.StartsWith('win-')) {
         $archive = Join-Path $ArchiveDirectory "OpenSlideSharp.Viewer-$Version-$Rid.zip"
         Remove-Item $archive -Force -ErrorAction SilentlyContinue
@@ -172,7 +187,10 @@ if ($ArchiveDirectory) {
     else {
         # Written entry by entry, so the modes are the same from any host: 755 for the executable and the folders,
         # 644 for the notices, owned by root.
-        Add-Type -AssemblyName System.Formats.Tar
+        try { Add-Type -AssemblyName System.Formats.Tar -ErrorAction Stop }
+        catch {
+            throw "[viewer] Writing $Rid archives needs System.Formats.Tar (.NET 7+): run this script under PowerShell 7 (pwsh) to cross-publish for $Rid. On Windows PowerShell 5.1 use -Rid win-x64, which writes a .zip."
+        }
         $archive = Join-Path $ArchiveDirectory "OpenSlideSharp.Viewer-$Version-$Rid.tar.gz"
         $exec = [IO.UnixFileMode]0x1ED   # 0755
         $plain = [IO.UnixFileMode]0x1A4  # 0644
@@ -191,7 +209,7 @@ if ($ArchiveDirectory) {
                     foreach ($f in $files) {
                         $name = Get-EntryName $f
                         $entry = [Formats.Tar.PaxTarEntry]::new([Formats.Tar.TarEntryType]::RegularFile, $name)
-                        $entry.Mode = ($name -eq $exeName) ? $exec : $plain
+                        $entry.Mode = if ($name -eq $exeName) { $exec } else { $plain }
                         $entry.ModificationTime = $f.LastWriteTimeUtc
                         $data = [IO.File]::OpenRead($f.FullName)
                         try { $entry.DataStream = $data; $tar.WriteEntry($entry) } finally { $data.Dispose() }

@@ -1,5 +1,5 @@
 #!/usr/bin/env pwsh
-#requires -Version 7
+#requires -Version 5.1
 <#
 .SYNOPSIS
   Lists the upstream openslide-bin releases that should be synced into eng/openslide.json, as a JSON array.
@@ -95,7 +95,8 @@ function Invoke-GitHubApi([string]$Path, [scriptblock]$Send, [scriptblock]$Sleep
     # Retries HTTP 500/502/503/504 and connection errors (3 attempts in all), never 4xx.
     $r = Invoke-WebRequestWithRetry -Uri $url -Headers $headers @retry
     if ($r.StatusCode -ne 200) { throw "GET $url returned HTTP $($r.StatusCode)." }
-    $r.Content | ConvertFrom-Json -NoEnumerate
+    # No -NoEnumerate (7.0+): a JSON array comes back as an array either way, and the callers take it as one.
+    $r.Content | ConvertFrom-Json
 }
 
 if ($SelfTest) {
@@ -180,8 +181,9 @@ if ($SelfTest) {
         $state
     }
     function Get-ApiOutcome($State) {
-        # 'ok' or the error message; -WarningAction Ignore keeps the retry warnings out of the self-test output.
-        try { $null = Invoke-GitHubApi 'x' -Send $State.Send -Sleep $State.Sleep -WarningAction Ignore; 'ok' } catch { $_.Exception.Message }
+        # 'ok' or the error message; 3> $null keeps the retry warnings out of the self-test output (on 5.1,
+        # -WarningAction Ignore is not even a valid preference value).
+        try { $null = Invoke-GitHubApi 'x' -Send $State.Send -Sleep $State.Sleep 3> $null; 'ok' } catch { $_.Exception.Message }
     }
     Test-Case 'retry: 502 then 200 succeeds after exactly one retry' {
         $s = New-Sender @(502, 200)
@@ -207,17 +209,20 @@ if ($SelfTest) {
         $s = New-Sender @(503)
         $respond = $newResponse
         $s.Send = { param($Params) if ($s.Calls++ -eq 0) { & $respond 503 } else { & $respond 200 '{"versions":["1.1.2"]}' } }.GetNewClosure()
-        $v = @(Get-PublishedNuGetVersions -Send $s.Send -Sleep $s.Sleep -WarningAction Ignore)
+        $v = @(Get-PublishedNuGetVersions -Send $s.Send -Sleep $s.Sleep 3> $null)
         $v.Count -eq 1 -and $v[0] -eq '1.1.2' -and $s.Calls -eq 2 }
     Test-Case 'retry: nuget.org 404 stays an error and is not retried' {
         $s = New-Sender @(404)
         $msg = try { $null = Get-PublishedNuGetVersions -Send $s.Send -Sleep $s.Sleep; 'no error' } catch { $_.Exception.Message }
         $msg -match 'returned HTTP 404\.$' -and $s.Calls -eq 1 }
 
-    foreach ($r in $results) { Write-Host ("{0} {1}" -f ($r.Ok ? 'PASS' : 'FAIL'), $r.Name) }
+    foreach ($r in $results) {
+        $status = if ($r.Ok) { 'PASS' } else { 'FAIL' }
+        Write-Host ("{0} {1}" -f $status, $r.Name)
+    }
     $failed = @($results | Where-Object { -not $_.Ok }).Count
     Write-Host "$($results.Count - $failed) passed, $failed failed"
-    exit ($failed -gt 0 ? 1 : 0)
+    exit $(if ($failed -gt 0) { 1 } else { 0 })
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
@@ -232,7 +237,7 @@ try {
         if ($r.prerelease -and -not $r.draft -and $r.assets.Count -gt 0) { $nightly = $r; break }
     }
     $found = @(Get-UpstreamCandidates -Manifest $manifestObject -StableRelease $stable -NightlyRelease $nightly -PublishedVersions $PublishedVersions)
-    if ($found.Count -eq 0) { '[]' } else { $found | ConvertTo-Json -AsArray -Depth 3 }
+    if ($found.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject @($found) -Depth 3 }
 } catch {
     [Console]::Error.WriteLine("Find-UpstreamUpdate: $($_.Exception.Message)")
     exit 1

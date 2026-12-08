@@ -1,5 +1,5 @@
 #!/usr/bin/env pwsh
-#requires -Version 7
+#requires -Version 5.1
 <#
 .SYNOPSIS
   Reports a failed upstream sync: one open issue per openslide-bin build, then deletes the run's sync branch.
@@ -34,6 +34,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+Import-Module (Join-Path $PSScriptRoot 'NuGetVersion.psm1') -Force
 
 function Get-SyncFailureTitle([string]$Tag) {
     if ($Tag) { "Upstream sync failed: openslide-bin $Tag" } else { 'Upstream sync failed: openslide-bin update check' }
@@ -74,12 +75,13 @@ function New-GitHubApi {
         param([string]$Method, [string]$Path, $Body)
         $headers = @{ Accept = 'application/vnd.github+json'; 'User-Agent' = 'OpenSlideSharp-upstream-sync'; 'X-GitHub-Api-Version' = '2022-11-28' }
         if ($env:GITHUB_TOKEN) { $headers.Authorization = "Bearer $($env:GITHUB_TOKEN)" }
-        $request = @{ Uri = "https://api.github.com/$Path"; Method = $Method; Headers = $headers; SkipHttpErrorCheck = $true }
-        if ($null -ne $Body) { $request.Body = $Body | ConvertTo-Json -Depth 5; $request.ContentType = 'application/json; charset=utf-8' }
-        $r = Invoke-WebRequest @request
+        $json = if ($null -ne $Body) { $Body | ConvertTo-Json -Depth 5 } else { $null }
+        $r = Invoke-HttpRequest -Uri "https://api.github.com/$Path" -Method $Method -Headers $headers -Body $json
         $next = $null
-        if ("$($r.Headers['Link'])" -match '<https://api\.github\.com/([^>]+)>;\s*rel="next"') { $next = $Matches[1] }
-        $content = if ("$($r.Content)".Trim()) { "$($r.Content)" | ConvertFrom-Json -NoEnumerate } else { $null }
+        $link = $r.Headers['Link']
+        if ($link -is [array]) { $link = $link[0] }   # PowerShell 7 gives the header as a list
+        if ("$link" -match '<https://api\.github\.com/([^>]+)>;\s*rel="next"') { $next = $Matches[1] }
+        $content = if ("$($r.Content)".Trim()) { "$($r.Content)" | ConvertFrom-Json } else { $null }
         [pscustomobject]@{ Status = [int]$r.StatusCode; Content = $content; Next = $next }
     }
 }
@@ -178,7 +180,8 @@ if ($SelfTest) {
                 return [pscustomobject]@{ Status = $CommentStatus; Content = $content; Next = $null }
             }
             if ($Method -eq 'DELETE' -and $Path -match '^repos/o/r/git/refs/heads/') {
-                return [pscustomobject]@{ Status = $DeleteStatus; Content = ($DeleteStatus -eq 204 ? $null : $failure); Next = $null }
+                $content = if ($DeleteStatus -eq 204) { $null } else { $failure }
+                return [pscustomobject]@{ Status = $DeleteStatus; Content = $content; Next = $null }
             }
             throw "Unexpected API call $Method $Path"
         }.GetNewClosure()
@@ -192,7 +195,8 @@ if ($SelfTest) {
     function Report($Mock, [string]$Tag = $tag, [string]$Branch = $branch, [string]$Jobs = $ciFailed) {
         Invoke-SyncFailureReport -Api $Mock.Api -Repository 'o/r' -RunUrl $run -Tag $Tag -Jobs $Jobs -Branch $Branch 6> $null
     }
-    function Get-Calls($Mock, [string]$Method, [string]$Pattern) { @($Mock.Calls | Where-Object { $_.Method -eq $Method -and $_.Path -match $Pattern }) }
+    # Always an array, even for a single match: the pipeline would unwrap it, and on 5.1 a lone object has no .Count.
+    function Get-Calls($Mock, [string]$Method, [string]$Pattern) { Write-Output -NoEnumerate @($Mock.Calls | Where-Object { $_.Method -eq $Method -and $_.Path -match $Pattern }) }
 
     $tag = 'v4.0.1.2+20261110.nightly'
     $title = "Upstream sync failed: openslide-bin $tag"
@@ -291,20 +295,30 @@ if ($SelfTest) {
         $m = New-MockApi
         try { $null = Report $m -Tag 'v1; rm -rf /'; $false } catch { $_.Exception.Message -match 'Unexpected tag' -and $m.Calls.Count -eq 0 } }
 
-    foreach ($r in $results) { Write-Host ("{0} {1}" -f ($r.Ok ? 'PASS' : 'FAIL'), $r.Name) }
+    foreach ($r in $results) {
+        $status = if ($r.Ok) { 'PASS' } else { 'FAIL' }
+        Write-Host ("{0} {1}" -f $status, $r.Name)
+    }
     $failed = @($results | Where-Object { -not $_.Ok }).Count
     Write-Host "$($results.Count - $failed) passed, $failed failed"
-    exit ($failed -gt 0 ? 1 : 0)
+    exit $(if ($failed -gt 0) { 1 } else { 0 })
 }
 
 try {
     if (-not $env:GITHUB_TOKEN) { throw 'GITHUB_TOKEN is not set.' }
     $report = Invoke-SyncFailureReport -Api (New-GitHubApi) -Repository $Repository -RunUrl $RunUrl -Tag $Tag -Jobs $Jobs -Branch $Branch
     if ($env:GITHUB_STEP_SUMMARY) {
-        $issueLine = $report.Created ? "Opened [#$($report.Issue)]($($report.Url)): $($report.Title)" : "Added this run to the open issue [#$($report.Issue)]($($report.Url)): $($report.Title)"
+        $issueLine = if ($report.Created) {
+            "Opened [#$($report.Issue)]($($report.Url)): $($report.Title)"
+        } else {
+            "Added this run to the open issue [#$($report.Issue)]($($report.Url)): $($report.Title)"
+        }
         $lines = @('## Upstream sync failed', '', $issueLine)
-        if ($Branch) { $lines += '', ($report.BranchDeleted ? "Deleted the branch ``$Branch``." : "The branch ``$Branch`` did not exist.") }
-        $lines | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+        if ($Branch) {
+            $branchLine = if ($report.BranchDeleted) { "Deleted the branch ``$Branch``." } else { "The branch ``$Branch`` did not exist." }
+            $lines += '', $branchLine
+        }
+        Add-TextFile -Path $env:GITHUB_STEP_SUMMARY -Value (($lines -join "`n") + "`n")
     }
 } catch {
     [Console]::Error.WriteLine("Report-SyncFailure: $($_.Exception.Message)")
