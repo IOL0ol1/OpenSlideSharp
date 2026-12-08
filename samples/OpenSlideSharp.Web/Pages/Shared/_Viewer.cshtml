@@ -1,16 +1,27 @@
-@model SlideView
+@model ViewerModel
 @* Three panes as in openslide-python's slide-multipane.html: images, viewer, properties. *@
 <main class="viewer-page">
     <nav id="images">
         <h1>View</h1>
+        <p class="open-row"><button type="button" class="button" data-open-dialog>Open slide…</button></p>
         <div class="current-slide">
-            <a class="load-slide" href="#" data-url="@Model.DeepZoomUrl" data-mpp="@Model.Mpp">Slide</a>
+            <a class="load-slide" href="#" data-url="@Model.Slide.DeepZoomUrl" data-mpp="@Model.Slide.Mpp">@Model.Slide.DisplayName</a>
         </div>
+        @if (Model.Others.Count > 0)
+        {
+            <h2>Other slides</h2>
+            <ul class="session-slides">
+                @foreach (OpenedSlide slide in Model.Others)
+                {
+                    <li><a href="@Url.Content("~/slide/" + slide.Name)" title="@slide.FilePath">@slide.DisplayName</a></li>
+                }
+            </ul>
+        }
         <h2>Associated images</h2>
-        @if (Model.Associated.Count > 0)
+        @if (Model.Slide.Associated.Count > 0)
         {
             <ul class="associated-images">
-                @foreach (var image in Model.Associated)
+                @foreach (var image in Model.Slide.Associated)
                 {
                     <li><a class="load-slide" href="#" data-url="@image.Value" data-mpp="0">@image.Key</a></li>
                 }
@@ -25,14 +36,14 @@
             <p><a href="@Url.Content("~/")">All slides</a></p>
         }
     </nav>
-    <div id="view" data-prefix-url="@Url.Content("~/lib/images/")" data-url="@Model.DeepZoomUrl" data-mpp="@Model.Mpp"></div>
+    <div id="view" data-prefix-url="@Url.Content("~/lib/images/")" data-url="@Model.Slide.DeepZoomUrl" data-mpp="@Model.Slide.Mpp"></div>
     <section id="properties">
         <h1>Slide properties</h1>
-        @if (Model.Properties.Count > 0)
+        @if (Model.Slide.Properties.Count > 0)
         {
             <div id="properties-inner">
                 <dl>
-                    @foreach (var property in Model.Properties)
+                    @foreach (var property in Model.Slide.Properties)
                     {
                         <dt>@property.Key</dt>
                         <dd>@property.Value</dd>
@@ -46,8 +57,8 @@
         }
     </section>
     <footer id="zarr">
-        OME-Zarr: <a href="@Model.OmeZarrUrl">@Model.OmeZarrUrl</a>
-        &middot; <a href="@Model.VizarrUrl" target="_blank" rel="noopener">Open in vizarr</a>
+        OME-Zarr: <a href="@Model.Slide.OmeZarrUrl">@Model.Slide.OmeZarrUrl</a>
+        &middot; <a href="@Model.Slide.VizarrUrl" target="_blank" rel="noopener">Open in vizarr</a>
     </footer>
 </main>
 <script src="@Url.Content("~/lib/openseadragon.min.js")"></script>

@@ -6,7 +6,9 @@
     <title>@ViewData["Title"]</title>
     <link rel="stylesheet" href="@Url.Content("~/viewer/viewer.css")">
 </head>
-<body class="@ViewData["BodyClass"]">
+<body class="@ViewData["BodyClass"]" data-open-on-load="@(ViewData["OpenOnLoad"] is true ? "true" : null)" data-start-path="@ViewData["StartPath"]">
 @RenderBody()
+<partial name="_OpenDialog" />
+<script src="@Url.Content("~/viewer/open-dialog.js")"></script>
 </body>
 </html>

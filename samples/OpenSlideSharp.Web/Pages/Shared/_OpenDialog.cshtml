@@ -1,0 +1,46 @@
+@* The dialog that opens a slide: a file on this machine by path, or a file uploaded through the browser. *@
+<dialog id="open-dialog" class="open-dialog" data-api="@Url.Content("~/api")">
+    <div class="open-dialog-body">
+        <header class="open-dialog-header">
+            <h1>Open slide</h1>
+            <button type="button" class="open-dialog-close" id="open-dialog-close" aria-label="Close">&times;</button>
+        </header>
+
+        <div class="open-tabs" role="tablist">
+            <button type="button" role="tab" class="open-tab" data-tab="local" aria-selected="true">File on this machine</button>
+            <button type="button" role="tab" class="open-tab" data-tab="upload" aria-selected="false">Upload</button>
+        </div>
+
+        <section class="open-panel" data-panel="local">
+            <label for="open-path">Path</label>
+            <div class="open-path-row">
+                <input id="open-path" type="text" autocomplete="off" spellcheck="false" placeholder="/data/slide.svs">
+                <button type="button" class="button" id="open-browse">Browse…</button>
+            </div>
+            <div id="open-browser" class="open-browser">
+                <div class="open-browser-bar">
+                    <button type="button" class="button small" id="open-browser-up" title="Parent directory">&uarr;</button>
+                    <span id="open-browser-path" class="open-browser-path"></span>
+                </div>
+                <div id="open-browser-roots" class="open-browser-roots"></div>
+                <ul id="open-browser-list" class="open-browser-list"></ul>
+            </div>
+            <div class="open-actions">
+                <button type="button" class="button primary" id="open-local">Open</button>
+                <span class="open-hint">Or click a slide in the list.</span>
+            </div>
+        </section>
+
+        <section class="open-panel" data-panel="upload" hidden>
+            <div id="open-dropzone" class="open-dropzone">
+                <p>Drop slides here, or <label class="button" for="upload-input">choose files…</label></p>
+                <input id="upload-input" class="hidden-file" type="file" multiple>
+                <p class="open-hint">Files are copied to a temporary directory of this app, and removed when it stops.</p>
+            </div>
+            <progress id="upload-progress" hidden value="0" max="1"></progress>
+            <p id="upload-status" class="open-status"></p>
+        </section>
+
+        <p id="open-error" class="open-error" hidden></p>
+    </div>
+</dialog>

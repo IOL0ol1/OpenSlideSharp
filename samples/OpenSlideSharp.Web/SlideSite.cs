@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -15,6 +16,8 @@ public sealed record SlideNode(string Name, string? UrlPath, IReadOnlyList<Slide
 /// <summary>What the slide page shows about one slide.</summary>
 public sealed record SlideView(
     string Name,
+    string DisplayName,
+    string FilePath,
     string DeepZoomUrl,
     string Mpp,
     IReadOnlyList<KeyValuePair<string, string>> Associated,
@@ -22,8 +25,25 @@ public sealed record SlideView(
     string OmeZarrUrl,
     string VizarrUrl);
 
-/// <summary>The slide or slide directory this app serves, and what the pages show about it.</summary>
-public sealed class SlideSite
+/// <summary>The viewer partial: the slide it shows, and the other slides of the session to switch to.</summary>
+public sealed record ViewerModel(SlideView Slide, IReadOnlyList<OpenedSlide> Others);
+
+/// <summary>
+/// The slides this app serves: the file or directory given as <c>SlidePath</c>, if any, plus everything opened in
+/// the session through <see cref="SlideLibrary"/>. It is the <see cref="ISlideResolver"/> of both endpoints.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Without a <c>SlidePath</c> the app starts with no slides and the pages open them. With a file, that slide is
+/// served as <c>slide</c>; with a directory, every slide below it is served under its relative path. Slides opened
+/// in the session are served alongside, as <c>slide-1</c>, <c>slide-2</c>, ….
+/// </para>
+/// <para>
+/// A library name is tried first, so it wins over a file of the same name under the directory. A slide file is
+/// always named with an extension, and a library name never is, so the two cannot collide in practice.
+/// </para>
+/// </remarks>
+public sealed class SlideSite : ISlideResolver
 {
     /// <summary>The fixed <c>{slide}</c> name in single-slide mode.</summary>
     public const string SingleName = "slide";
@@ -32,30 +52,38 @@ public sealed class SlideSite
     private static readonly TimeSpan ListingLifetime = TimeSpan.FromSeconds(60);
 
     private readonly SlideCache _cache;
-    private readonly string? _root;
+    private readonly SlideLibrary _library;
+    private readonly ISlideResolver? _root;
+    private readonly string? _rootDirectory;
     private readonly object _listingLock = new();
     private IReadOnlyList<SlideNode>? _listing;
     private DateTimeOffset _listingTime;
 
-    /// <summary>Resolves <c>SlidePath</c> from the configuration: a file gives single-slide mode, a directory directory mode.</summary>
-    public SlideSite(IConfiguration configuration, SlideCache cache)
+    /// <summary>
+    /// Resolves <c>SlidePath</c> from the configuration: nothing, a file (single-slide mode) or a directory
+    /// (directory mode).
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The options are not valid.</exception>
+    /// <exception cref="FileNotFoundException"><c>SlidePath</c> is neither a file nor a directory.</exception>
+    public SlideSite(IConfiguration configuration, SlideCache cache, SlideLibrary library)
     {
         _cache = cache;
+        _library = library;
         string? path = configuration["SlidePath"];
         if (string.IsNullOrEmpty(path))
         {
-            throw new InvalidOperationException("Set SlidePath (the first command-line argument) to a slide file or a directory of slides.");
+            return;
         }
 
         path = Path.GetFullPath(path);
         if (File.Exists(path))
         {
-            Resolver = new SingleSlideResolver(path, SingleName);
+            _root = new SingleSlideResolver(path, SingleName);
         }
         else if (Directory.Exists(path))
         {
-            Resolver = new DirectorySlideResolver(path);
-            _root = path;
+            _root = new DirectorySlideResolver(path);
+            _rootDirectory = path;
         }
         else
         {
@@ -63,16 +91,13 @@ public sealed class SlideSite
         }
     }
 
-    /// <summary>The resolver for the Deep Zoom and OME-Zarr endpoints.</summary>
-    public ISlideResolver Resolver { get; }
-
-    /// <summary>True when one slide is served, under the name <see cref="SingleName"/>.</summary>
-    public bool IsSingle => _root is null;
+    /// <summary>True when one slide is served as <see cref="SingleName"/> and the index shows it.</summary>
+    public bool IsSingle => _root is SingleSlideResolver;
 
     /// <summary>The slides below the directory, as a tree. Cached for 60 seconds.</summary>
     public IReadOnlyList<SlideNode> GetListing()
     {
-        if (_root is null)
+        if (_rootDirectory is null)
         {
             return [];
         }
@@ -81,7 +106,7 @@ public sealed class SlideSite
         {
             if (_listing is null || DateTimeOffset.UtcNow - _listingTime > ListingLifetime)
             {
-                _listing = Scan(_root, string.Empty, 0);
+                _listing = Scan(_rootDirectory, string.Empty, 0);
                 _listingTime = DateTimeOffset.UtcNow;
             }
 
@@ -92,7 +117,7 @@ public sealed class SlideSite
     /// <summary>Describes a slide for the slide page, or returns null if it is not served or cannot be opened.</summary>
     public SlideView? Describe(string name, HttpRequest request)
     {
-        if (!Resolver.TryResolve(name, out string? file))
+        if (!TryResolve(name, out string? file))
         {
             return null;
         }
@@ -118,6 +143,8 @@ public sealed class SlideSite
         string zarr = $"{request.Scheme}://{request.Host}{pathBase}/zarr/{escaped}.zarr/";
         return new SlideView(
             name,
+            DisplayName(name, file),
+            file,
             $"{pathBase}/dz/{escaped}.dzi",
             FormatMpp(slide.Properties),
             associated,
@@ -126,8 +153,49 @@ public sealed class SlideSite
             "https://hms-dbmi.github.io/vizarr/?source=" + Uri.EscapeDataString(zarr));
     }
 
+    /// <inheritdoc/>
+    /// <remarks>The slides opened in the session are tried first, then the file or directory of <c>SlidePath</c>.</remarks>
+    public bool TryResolve(string urlPath, [NotNullWhen(true)] out string? filePath)
+    {
+        if (_library.TryResolve(urlPath, out filePath) || (_root is not null && _root.TryResolve(urlPath, out filePath)))
+        {
+            return true;
+        }
+
+        filePath = null;
+        return false;
+    }
+
     /// <summary>Escapes each segment of a <c>'/'</c> separated slide name for use in a URL.</summary>
     public static string EscapePath(string name) => string.Join('/', name.Split('/').Select(Uri.EscapeDataString));
+
+    /// <summary>Formats a file size for the pages: <c>512 B</c>, <c>1.4 MB</c>, <c>1.2 GB</c>.</summary>
+    public static string FormatSize(long bytes)
+    {
+        string[] units = ["B", "KB", "MB", "GB", "TB"];
+        double value = bytes;
+        int unit = 0;
+        while (value >= 1024 && unit < units.Length - 1)
+        {
+            value /= 1024;
+            unit++;
+        }
+
+        return unit == 0
+            ? bytes.ToString(CultureInfo.InvariantCulture) + " B"
+            : value.ToString("0.#", CultureInfo.InvariantCulture) + " " + units[unit];
+    }
+
+    // What the page calls a slide: the name it was opened under, or the file name of the one slide of SlidePath.
+    private string DisplayName(string name, string file)
+    {
+        if (_library.TryGet(name, out OpenedSlide? opened))
+        {
+            return opened.DisplayName;
+        }
+
+        return IsSingle ? Path.GetFileName(file) : name;
+    }
 
     // The mean of the horizontal and vertical micrometers per pixel, or "0" when either is missing, as in the
     // Python examples.
@@ -183,7 +251,7 @@ public sealed class SlideSite
                     nodes.Add(new SlideNode(entry.Name, null, children));
                 }
             }
-            else if (Resolver.TryResolve(urlPath, out string? file) && OpenSlide.DetectFormat(file) is not null)
+            else if (_root!.TryResolve(urlPath, out string? file) && OpenSlide.DetectFormat(file) is not null)
             {
                 nodes.Add(new SlideNode(entry.Name, urlPath, []));
             }

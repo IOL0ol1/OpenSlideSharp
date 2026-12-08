@@ -129,10 +129,11 @@ Options are in [its README](src/OpenSlideSharp.Tool/README.md).
 
 ## Web sample
 
-[`samples/OpenSlideSharp.Web`](samples/OpenSlideSharp.Web/README.md) shows one slide, or a directory of slides, in OpenSeadragon, like openslide-python's `deepzoom_server.py` and `deepzoom_multiserver.py`, and serves each slide as OME-Zarr too. From a checkout:
+[`samples/OpenSlideSharp.Web`](samples/OpenSlideSharp.Web/README.md) shows one slide, or a directory of slides, in OpenSeadragon, like openslide-python's `deepzoom_server.py` and `deepzoom_multiserver.py`, and serves each slide as OME-Zarr too. It can also start with no slides: the page then opens them by path on that machine or by upload, and switches between them. From a checkout:
 
 ```sh
 pwsh eng/Get-OpenSlide.ps1
+dotnet run -c Release --project samples/OpenSlideSharp.Web                          # start empty, open slides from the page
 dotnet run -c Release --project samples/OpenSlideSharp.Web -- /path/to/slide.svs    # or a directory
 ```
 

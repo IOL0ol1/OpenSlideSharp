@@ -12,13 +12,14 @@ using OpenSlideSharp.AspNetCore;
 namespace OpenSlideSharp.Web;
 
 /// <summary>
-/// A web viewer for slides: one slide (like openslide-python's <c>deepzoom_server.py</c>) or a directory of slides
-/// (like <c>deepzoom_multiserver.py</c>), with the Deep Zoom and OME-Zarr endpoints of OpenSlideSharp.AspNetCore.
+/// A web viewer for slides. It serves one slide (like openslide-python's <c>deepzoom_server.py</c>), a directory of
+/// slides (like <c>deepzoom_multiserver.py</c>), or none at all: then the pages open slides from this machine or
+/// upload them, and switch between them, with the Deep Zoom and OME-Zarr endpoints of OpenSlideSharp.AspNetCore.
 /// </summary>
 public partial class Program
 {
     private const string Usage = """
-        Usage: OpenSlideSharp.Web [options] SLIDE_OR_DIRECTORY
+        Usage: OpenSlideSharp.Web [options] [SLIDE_OR_DIRECTORY]
 
           -l, --listen HOST         address to listen on (default 127.0.0.1)
           -p, --port PORT           port to listen on (default 5000)
@@ -29,6 +30,8 @@ public partial class Program
               --color-mode MODE     default, embed or ignore (default default)
           -B, --ignore-bounds       show the whole slide instead of its bounds rectangle
               --Key=Value           any other configuration value, e.g. --OpenSlide:SlideCacheSize=20
+
+        Without a slide or directory the app starts empty; open slides from the page.
         """;
 
     // Option name -> configuration key, for the options that take a value.
@@ -73,6 +76,7 @@ public partial class Program
         }
 
         builder.Services.AddOpenSlide(builder.Configuration.GetSection("OpenSlide"));
+        builder.Services.AddSingleton<SlideLibrary>();
         builder.Services.AddSingleton<SlideSite>();
         builder.Services.AddRazorPages();
 
@@ -89,8 +93,9 @@ public partial class Program
         }
 
         app.UseStaticFiles();
-        app.MapDeepZoom("/dz", site.Resolver);
-        app.MapOmeZarr("/zarr", site.Resolver);
+        app.MapDeepZoom("/dz", site);
+        app.MapOmeZarr("/zarr", site);
+        app.MapOpenSlides();
         app.MapRazorPages();
         app.Run();
         return 0;

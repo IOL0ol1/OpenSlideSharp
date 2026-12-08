@@ -8,6 +8,10 @@ h1 {
     font-size: 1.2em;
 }
 
+h2 {
+    font-size: 1.05em;
+}
+
 .notice {
     font-style: italic;
 }
@@ -95,3 +99,285 @@ body.viewer {
     font-size: small;
     padding: 4px 0;
 }
+
+/* Buttons, as the open dialog and the pages use them. */
+.button {
+    font: inherit;
+    padding: 0.25em 0.8em;
+    border: 1px solid #888;
+    border-radius: 4px;
+    background: #f8f8f8;
+    color: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.button:hover {
+    background: #eee;
+}
+
+.button.primary {
+    background: #2f6fbf;
+    border-color: #2a62a8;
+    color: #fff;
+}
+
+.button.primary:hover {
+    background: #2a62a8;
+}
+
+.button.small {
+    padding: 0 0.5em;
+}
+
+.button[disabled] {
+    opacity: 0.45;
+    cursor: default;
+}
+
+.link {
+    font: inherit;
+    border: 0;
+    background: none;
+    color: #2f6fbf;
+    padding: 0;
+    cursor: pointer;
+}
+
+.meta {
+    color: #666;
+    font-size: 0.85em;
+    margin-left: 0.6em;
+}
+
+.remove-slide {
+    margin-left: 0.6em;
+}
+
+.open-row {
+    margin: 0 0 0.6em;
+}
+
+.session-slides {
+    margin: 0;
+    padding-left: 0;
+}
+
+.session-slides li {
+    list-style-type: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* The open dialog: a local path with a server-side browser, or an upload. */
+.open-dialog {
+    width: min(760px, 94vw);
+    max-height: 88vh;
+    padding: 0;
+    border: 1px solid #bbb;
+    border-radius: 8px;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3);
+    overflow: hidden;
+}
+
+.open-dialog::backdrop {
+    background: rgba(0, 0, 0, 0.35);
+}
+
+.open-dialog-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6em;
+    padding: 1em 1.2em 1.2em;
+    max-height: 88vh;
+    overflow: auto;
+}
+
+.open-dialog-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.open-dialog-header h1 {
+    margin: 0;
+}
+
+.open-dialog-close {
+    border: 0;
+    background: none;
+    font-size: 1.6em;
+    line-height: 1;
+    color: #666;
+    cursor: pointer;
+}
+
+.open-tabs {
+    display: flex;
+    gap: 0.25em;
+    border-bottom: 1px solid #ddd;
+}
+
+.open-tab {
+    font: inherit;
+    padding: 0.4em 0.9em;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: none;
+    color: inherit;
+    cursor: pointer;
+}
+
+.open-tab[aria-selected="true"] {
+    border-bottom-color: #2f6fbf;
+    font-weight: 600;
+}
+
+.open-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5em;
+    min-height: 0;
+}
+
+.open-panel[hidden] {
+    display: none;
+}
+
+.open-path-row {
+    display: flex;
+    gap: 0.5em;
+}
+
+.open-path-row input {
+    flex: 1;
+    min-width: 0;
+    font: inherit;
+    padding: 0.3em 0.4em;
+    border: 1px solid #aaa;
+    border-radius: 4px;
+}
+
+.open-browser {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    border: 1px solid #ddd;
+    border-radius: 4px;
+}
+
+.open-browser-bar {
+    display: flex;
+    align-items: center;
+    gap: 0.5em;
+    padding: 0.3em 0.4em;
+    background: #f4f4f4;
+    border-bottom: 1px solid #ddd;
+}
+
+.open-browser-path {
+    font-family: ui-monospace, monospace;
+    font-size: 0.9em;
+    overflow-wrap: anywhere;
+}
+
+.open-browser-roots {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25em;
+    padding: 0.3em 0.4em;
+}
+
+.open-browser-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    min-height: 10em;
+    max-height: 42vh;
+    overflow: auto;
+}
+
+.open-browser-list button {
+    display: block;
+    width: 100%;
+    padding: 0.25em 0.5em;
+    border: 0;
+    background: none;
+    font: inherit;
+    text-align: left;
+    color: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.open-browser-list button:hover,
+.open-browser-list button:focus {
+    background: #eef4fc;
+}
+
+.open-browser-list .size {
+    float: right;
+    margin-left: 1em;
+    color: #777;
+    font-size: 0.85em;
+}
+
+.open-browser-list .folder {
+    color: #7a5b00;
+}
+
+.open-browser-list .empty {
+    padding: 0.5em;
+    font-style: italic;
+    color: #666;
+}
+
+.open-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.6em;
+}
+
+.open-hint,
+.open-status {
+    margin: 0;
+    color: #666;
+    font-size: 0.9em;
+}
+
+.open-dropzone {
+    border: 2px dashed #bbb;
+    border-radius: 8px;
+    padding: 2em 1em;
+    text-align: center;
+}
+
+.open-dropzone.over {
+    border-color: #2f6fbf;
+    background: #f2f7fd;
+}
+
+.open-dropzone p {
+    margin: 0.4em 0;
+}
+
+.hidden-file {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    opacity: 0;
+    overflow: hidden;
+}
+
+.open-status {
+    min-height: 1.2em;
+}
+
+.open-error {
+    margin: 0.2em 0 0;
+    color: #b00020;
+}
+

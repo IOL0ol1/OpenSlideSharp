@@ -2,23 +2,43 @@
 @model IndexModel
 @if (Model.Slide is not null)
 {
-    ViewData["Title"] = "Slide Viewer";
+    ViewData["Title"] = Model.Slide.DisplayName + " - Slide Viewer";
     ViewData["BodyClass"] = "viewer";
     ViewData["SingleMode"] = true;
-    <partial name="_Viewer" model="Model.Slide" />
+    <partial name="_Viewer" model="Model.Viewer" />
 }
 else
 {
-    ViewData["Title"] = "Available Slides";
-    <h1>Available Slides</h1>
+    ViewData["Title"] = "Slides";
+    <h1>Slides</h1>
+    <p><button type="button" class="button primary" data-open-dialog>Open slide…</button></p>
+
+    <h2>This session</h2>
     @if (Model.Slides.Count > 0)
     {
-        <div class="slide-list">
-            <partial name="_Tree" model="Model.Slides" />
+        <div class="slide-list session-list">
+            <ul>
+                @foreach (OpenedSlide slide in Model.Slides)
+                {
+                    <li>
+                        <a href="@Url.Content("~/slide/" + slide.Name)">@slide.DisplayName</a>
+                        <span class="meta">@(slide.Source == SlideSource.Upload ? "uploaded" : "local") &middot; @SlideSite.FormatSize(slide.Length)@if (slide.Format is not null) { <text> &middot; @slide.Format</text> }</span>
+                        <button type="button" class="link remove-slide" data-name="@slide.Name">Remove</button>
+                    </li>
+                }
+            </ul>
         </div>
     }
     else
     {
-        <p class="notice">None</p>
+        <p class="notice">None yet: open a file on this machine, or upload one.</p>
+    }
+
+    @if (Model.DirectorySlides.Count > 0)
+    {
+        <h2>In the directory</h2>
+        <div class="slide-list">
+            <partial name="_Tree" model="Model.DirectorySlides" />
+        </div>
     }
 }
